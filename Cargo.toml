@@ -1,0 +1,30 @@
+[package]
+name = "frame"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pulse_ui = { path = "ui" }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+redb = "2.6"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+windows = { version = "0.61.3", features = [
+    "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams",
+    "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant", "Win32_System_WinRT",
+] }
+
+[dev-dependencies]
+ab_glyph = "0.2"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 2
+strip = true
