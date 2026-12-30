@@ -115,6 +115,7 @@ pub struct Report {
     pub summary: String,
     pub issues: Vec<String>,
     pub videos: Option<Vec<Video>>,
+    pub subtitles: Option<crate::app::SubtitleUpdate>,
 }
 
 fn supported(path: &Path) -> bool {
@@ -243,5 +244,6 @@ pub fn scan(
         ),
         issues,
         videos: Some(db.videos()?),
+        subtitles: None,
     })
 }

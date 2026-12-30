@@ -25,7 +25,7 @@ impl Runtime {
         })
     }
 
-    pub fn open(&self, path: &Path) -> Result<Decoder<'_>> {
+    pub(crate) fn source_reader(&self, path: &Path) -> Result<IMFSourceReader> {
         ensure!(
             path.is_file(),
             "Video is missing or inaccessible: {}",
@@ -47,6 +47,13 @@ impl Runtime {
             let reader = MFCreateSourceReaderFromByteStream(&stream, &attrs)
                 .context("Unsupported or damaged video. Try an unprotected H.264 MP4")?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            Ok(reader)
+        }
+    }
+
+    pub fn open(&self, path: &Path) -> Result<Decoder<'_>> {
+        let reader = self.source_reader(path)?;
+        unsafe {
             reader
                 .SetStreamSelection(VIDEO, true)
                 .context("No readable video stream")?;

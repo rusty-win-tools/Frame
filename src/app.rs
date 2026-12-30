@@ -17,7 +17,8 @@ use std::{
 const SEARCH: usize = 0;
 const LIBRARY: usize = 1;
 const CHAPTERS: usize = 2;
-const ACTIVITY: usize = 3;
+const SUBTITLES: usize = 3;
+const ACTIVITY: usize = 4;
 
 struct Opened {
     db: Arc<Catalog>,
@@ -29,6 +30,7 @@ enum Confirm {
     Add(Vec<PathBuf>),
     Remove(Video),
     Export(Video),
+    Subtitle(Proposal),
 }
 
 struct Thumbnail {
@@ -136,6 +138,7 @@ pub struct Frame {
     chapter_source: Option<u64>,
     chapters: Results<Thumbnail>,
     player: Option<Player>,
+    studio: Studio,
 }
 
 impl Frame {
@@ -164,6 +167,7 @@ impl Frame {
             chapter_source: None,
             chapters: Results::new(),
             player: None,
+            studio: Studio::default(),
         };
         app.open_index(&cc.egui_ctx);
         app
@@ -192,6 +196,7 @@ impl Frame {
 
     fn refresh(&mut self, videos: Vec<Video>) {
         self.videos = videos;
+        self.studio.refresh(&self.videos);
         if self.chosen.and_then(|id| self.video(id)).is_none() {
             self.chosen = self.videos.first().map(|v| v.id);
         }
@@ -286,8 +291,13 @@ impl Frame {
                     if let Some(videos) = report.videos.take() {
                         self.refresh(videos);
                     }
-                    self.shell.notice(&report.summary);
-                    self.report = report;
+                    if let Some(update) = report.subtitles.take() {
+                        self.subtitle_update(update);
+                    }
+                    if !report.summary.is_empty() {
+                        self.shell.notice(&report.summary);
+                        self.report = report;
+                    }
                 }
                 Err(e) => self.problem = format!("{e:#}"),
             }
@@ -302,7 +312,7 @@ impl Frame {
         self.matches.poll(ctx);
         self.chapters.poll(ctx);
         if let Some(player) = &mut self.player {
-            if !matches!(self.page, SEARCH | CHAPTERS) {
+            if !matches!(self.page, SEARCH | CHAPTERS | SUBTITLES) {
                 player.pause(ctx);
             }
             player.poll(ctx);
@@ -409,6 +419,7 @@ impl Frame {
                 });
                 self.begin(task, "Preparing slides…", true);
             }
+            Confirm::Subtitle(proposal) => self.confirm_subtitles(ctx, proposal),
         }
     }
 
@@ -450,6 +461,7 @@ impl Frame {
             Confirm::Add(_) => ("Index on-screen text", "Index videos"),
             Confirm::Remove(_) => ("Remove from the library?", "Remove index"),
             Confirm::Export(_) => ("Export visual chapters", "Choose folder"),
+            Confirm::Subtitle(proposal) => proposal.buttons(),
         };
         let mut proceed = false;
         let close = kit::dialog(ctx, t, title, |ui| {
@@ -505,7 +517,7 @@ impl Frame {
                 }
                 Confirm::Remove(video) => {
                     ui.label(video.path.display().to_string());
-                    ui.label("Remove all locally indexed text, timestamps and chapter previews for this video. This cannot be undone. The video and exported slides are not deleted.");
+                    ui.label("Remove all locally indexed text, timestamps, chapter previews and saved or unsaved subtitle drafts for this video. This cannot be undone. The video and exported files are not deleted.");
                 }
                 Confirm::Export(video) => {
                     ui.label(format!(
@@ -515,6 +527,7 @@ impl Frame {
                     ));
                     ui.label("Use an empty folder. Existing files will not be replaced. If you cancel, any completed slides remain.");
                 }
+                Confirm::Subtitle(proposal) => proposal.explain(ui),
             }
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
@@ -545,6 +558,7 @@ impl Frame {
                 "Find on-screen text",
                 "Video library",
                 "Visual chapters",
+                "Timed subtitles",
                 "Activity & privacy",
             ][self.page],
             |ui| {
@@ -644,14 +658,23 @@ impl Frame {
                         self.chosen = Some(video.id);
                     }
                     if response.double_clicked() {
-                        chapters = Some(video.id);
+                        if video.samples == 0 {
+                            self.page = SUBTITLES;
+                        } else {
+                            chapters = Some(video.id);
+                        }
                     }
                     response.context_menu(|ui| {
-                        if ui.button("Browse recognized text").clicked() {
+                        if ui.button("Edit subtitles").clicked() {
+                            self.chosen = Some(video.id);
+                            self.page = SUBTITLES;
+                            ui.close();
+                        }
+                        if video.samples > 0 && ui.button("Browse recognized text").clicked() {
                             browse = Some(video.id);
                             ui.close();
                         }
-                        if ui.button("View visual chapters").clicked() {
+                        if video.samples > 0 && ui.button("View visual chapters").clicked() {
                             chapters = Some(video.id);
                             ui.close();
                         }
@@ -669,21 +692,26 @@ impl Frame {
                     .on_hover_text(&path);
                 ui.add(Label::new(kit::small(t, &path)).truncate())
                     .on_hover_text(&path);
-                ui.label(kit::small(
-                    t,
+                let detail = if video.samples == 0 {
+                    "Linked for subtitles · no OCR index yet".into()
+                } else {
                     format!(
                         "{}   •   {} OCR   •   every {} s",
                         kit::bytes(video.size),
                         video.language,
                         video.step_ms as f32 / 1000.
-                    ),
-                ));
+                    )
+                };
+                ui.label(kit::small(t, detail));
                 ui.horizontal_wrapped(|ui| {
-                    if kit::primary(ui, t, "Browse text").clicked() {
+                    if video.samples > 0 && kit::primary(ui, t, "Browse text").clicked() {
                         browse = Some(video.id);
                     }
-                    if ui.button("Chapters").clicked() {
+                    if video.chapters > 0 && ui.button("Chapters").clicked() {
                         chapters = Some(video.id);
+                    }
+                    if ui.button("Subtitles").clicked() {
+                        self.page = SUBTITLES;
                     }
                     if ui.button("Show file").clicked()
                         && let Err(e) = kit::native::reveal(&video.path)
@@ -691,7 +719,14 @@ impl Frame {
                         self.problem = format!("Cannot locate video: {e}");
                     }
                     if ui
-                        .add_enabled(self.free(), Button::new("Reindex…"))
+                        .add_enabled(
+                            self.free(),
+                            Button::new(if video.samples == 0 {
+                                "Index OCR…"
+                            } else {
+                                "Reindex…"
+                            }),
+                        )
                         .clicked()
                     {
                         self.options.force = true;
@@ -853,7 +888,14 @@ impl Frame {
                     video_options(ui, &self.videos, &mut self.chosen);
                 });
             if ui
-                .add_enabled(self.free(), Button::new("Export slides…"))
+                .add_enabled(
+                    self.free()
+                        && self
+                            .chosen
+                            .and_then(|id| self.video(id))
+                            .is_some_and(|v| v.chapters > 0),
+                    Button::new("Export slides…"),
+                )
                 .clicked()
                 && let Some(video) = self.chosen.and_then(|id| self.video(id)).cloned()
             {
@@ -862,6 +904,14 @@ impl Frame {
         });
         if self.player.as_ref().map(|p| p.video.id) != self.chosen {
             self.player = None;
+        }
+        if self
+            .chosen
+            .and_then(|id| self.video(id))
+            .is_some_and(|v| v.samples == 0)
+        {
+            ui.label("Linked for subtitles only. Choose Index OCR in Library to detect chapters.");
+            return;
         }
         if self.chapter_source != self.chosen {
             self.load_chapters(ui.ctx());
@@ -897,6 +947,7 @@ impl Frame {
     fn preview(&mut self, ui: &mut Ui) {
         let t = self.shell.t;
         let free = self.free();
+        let subtitles = self.page == SUBTITLES;
         let Some(player) = &mut self.player else {
             kit::empty(
                 ui,
@@ -922,12 +973,22 @@ impl Frame {
                 let size = texture.size_vec2();
                 let scale = (ui.available_width() / size.x).min(265. / size.y);
                 ui.vertical_centered(|ui| {
-                    ui.add(Image::from_texture(texture).fit_to_exact_size(size * scale))
+                    let image =
+                        ui.add(Image::from_texture(texture).fit_to_exact_size(size * scale));
+                    if subtitles {
+                        self.studio
+                            .overlay(ui, image.rect, player.video.id, player.position);
+                    }
                 });
             } else {
                 ui.spinner();
             }
-            let shown = player.scrub.unwrap_or(player.pts as f64 / SECOND as f64);
+            let playhead = if subtitles {
+                player.position
+            } else {
+                player.pts
+            };
+            let shown = player.scrub.unwrap_or(playhead as f64 / SECOND as f64);
             let mut position = shown;
             let duration = player.video.duration as f64 / SECOND as f64;
             ui.monospace(format!(
@@ -949,7 +1010,7 @@ impl Frame {
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.button("−1 s").clicked() {
-                    player.seek(ui.ctx(), player.pts - SECOND, false);
+                    player.seek(ui.ctx(), playhead - SECOND, false);
                 }
                 if ui
                     .button(if player.playing { "Pause" } else { "Play" })
@@ -959,12 +1020,13 @@ impl Frame {
                     player.toggle(ui.ctx());
                 }
                 if ui.button("+1 s").clicked() {
-                    player.seek(ui.ctx(), player.pts + SECOND, false);
+                    player.seek(ui.ctx(), playhead + SECOND, false);
                 }
-                if ui
-                    .add_enabled(free && player.image.is_some(), Button::new("Save slide"))
-                    .on_hover_text("Save PNG  (Ctrl+S)")
-                    .clicked()
+                if !subtitles
+                    && ui
+                        .add_enabled(free && player.image.is_some(), Button::new("Save slide"))
+                        .on_hover_text("Save PNG  (Ctrl+S)")
+                        .clicked()
                 {
                     capture = true;
                 }
@@ -975,7 +1037,7 @@ impl Frame {
                     format!("{} × {}   •   Silent preview", player.size.0, player.size.1),
                 ));
             }
-            if !player.origin.text.is_empty() {
+            if !subtitles && !player.origin.text.is_empty() {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(kit::small(t, "Recognized at"));
@@ -1016,8 +1078,8 @@ impl Frame {
         });
         kit::panel(ui, t, |ui| {
             ui.label(kit::section("Local storage"));
-            ui.label("Frame reads only the videos you select. Media Foundation decodes the picture; Windows OCR reads visible text. There is no audio transcription or video upload.");
-            ui.label("Paths, timestamps, recognized text and chapter thumbnails remain in this local index. Use Library → Remove to forget a video without deleting its source.");
+            ui.label("Indexing uses Media Foundation and Windows OCR for the picture only. Transcribe speech is a separate, optional operation using the installed Microsoft SAPI recognizer and selected video’s first audio stream. No microphone, model download or video upload.");
+            ui.label("Paths, timestamps, recognized text, saved subtitle drafts and chapter thumbnails remain in this local index. Use Library → Remove to forget a video without deleting its source or exports.");
             ui.label(kit::small(
                 t,
                 self.shell.dir.join("library.redb").display().to_string(),
@@ -1033,7 +1095,7 @@ impl Frame {
                 ("Ctrl+F", "Focus text search"),
                 ("Space", "Play or pause silent preview"),
                 ("Left / Right", "Seek one second"),
-                ("Ctrl+S", "Save selected frame"),
+                ("Ctrl+S", "Save subtitle draft or selected frame"),
                 ("Ctrl+B", "Toggle sidebar"),
             ] {
                 kit::property(ui, t, key, action);
@@ -1047,7 +1109,15 @@ impl Frame {
         }
         let dropped = kit::dropped(ctx);
         if !dropped.is_empty() {
-            if self.free() {
+            if self.free()
+                && dropped.iter().any(|p| {
+                    p.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("srt") || e.eq_ignore_ascii_case("vtt")
+                    })
+                })
+            {
+                self.drop_subtitles(dropped);
+            } else if self.free() {
                 self.confirm = Some(Confirm::Add(dropped));
             } else {
                 self.shell
@@ -1058,12 +1128,16 @@ impl Frame {
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::O)) {
             self.choose(false);
         }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::F)) {
+        if self.page != SUBTITLES && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::F)) {
             self.page = SEARCH;
         }
-        if matches!(self.page, SEARCH | CHAPTERS) {
+        if matches!(self.page, SEARCH | CHAPTERS | SUBTITLES) {
             if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S)) {
-                self.capture(ctx);
+                if self.page == SUBTITLES {
+                    self.save_draft(ctx);
+                } else {
+                    self.capture(ctx);
+                }
             }
             if !ctx.wants_keyboard_input()
                 && let Some(player) = &mut self.player
@@ -1071,9 +1145,9 @@ impl Frame {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
                     player.toggle(ctx);
                 } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
-                    player.seek(ctx, player.pts - SECOND, false);
+                    player.seek(ctx, player.position - SECOND, false);
                 } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
-                    player.seek(ctx, player.pts + SECOND, false);
+                    player.seek(ctx, player.position + SECOND, false);
                 }
             }
         }
@@ -1083,6 +1157,7 @@ impl Frame {
 impl eframe::App for Frame {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.poll(ctx);
+        self.confirm_unsaved(ctx);
         self.shortcuts(ctx);
         self.shell.nav(
             ctx,
@@ -1091,6 +1166,7 @@ impl eframe::App for Frame {
                 ("\u{e721}", "Search"),
                 ("\u{e8b7}", "Library"),
                 ("\u{e8a9}", "Chapters"),
+                ("\u{e8c1}", "Subtitles"),
                 ("\u{e9d9}", "Activity"),
             ],
             "Ctrl+F   Find text",
@@ -1106,10 +1182,15 @@ impl eframe::App for Frame {
                     if ui.button("Retry").clicked() { self.open_index(ctx) }
                 } else if self.page == ACTIVITY {
                     self.activity(ui);
+                } else if self.page == SUBTITLES {
+                    self.subtitle_page(ui);
                 } else if self.videos.is_empty() {
                     if self.work.is_none() {
                         kit::empty(ui, t, "\u{e8b2}", "Find the moment a word appeared",
-                            "Add videos or drop a folder. Frame reads the picture, not the audio or filename.");
+                            "Add videos or drop a folder. OCR reads the picture. Choose Subtitles for local speech or subtitle files.");
+                        if ui.button("Open a video for subtitles").clicked() {
+                            self.page = SUBTITLES;
+                        }
                         kit::panel(ui, t, |ui| {
                             ui.label(kit::section("A local, searchable timeline"));
                             ui.label("1   Choose files and a sample interval. All decoding and OCR happen here.");
@@ -1214,3 +1295,7 @@ fn thumbnail(ui: &mut Ui, t: kit::Palette, thumb: &Thumbnail, selected: bool) ->
     );
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
+mod studio;
+
+pub(crate) use studio::Update as SubtitleUpdate;
+use studio::{Proposal, Studio};

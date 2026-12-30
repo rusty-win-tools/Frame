@@ -79,6 +79,8 @@ pub struct Player {
     pub video: Video,
     pub origin: Hit,
     pub pts: i64,
+    // The frame covering a paused cue may start just before its exact requested timestamp.
+    pub position: i64,
     pub scrub: Option<f64>,
     pub playing: bool,
     pub error: String,
@@ -93,6 +95,7 @@ impl Player {
         let mut player = Self {
             video,
             pts: origin.pts,
+            position: origin.pts,
             origin,
             scrub: None,
             playing: false,
@@ -114,6 +117,7 @@ impl Player {
             self.image = None;
         }
         self.pts = requested;
+        self.position = requested;
         self.scrub = None;
         self.playing = play;
         self.error.clear();
@@ -144,10 +148,10 @@ impl Player {
         if self.playing {
             self.pause(ctx);
         } else {
-            let next = if self.pts + SECOND / 12 >= self.video.duration {
+            let next = if self.position.saturating_add(SECOND / 12) >= self.video.duration {
                 0
             } else {
-                self.pts
+                self.position
             };
             self.seek(ctx, next, true);
         }
@@ -158,6 +162,9 @@ impl Player {
         if self.worker.is_some() || result.is_some() {
             if let Some(frame) = self.frames.take() {
                 self.pts = frame.pts;
+                if self.playing {
+                    self.position = self.position.max(self.pts);
+                }
                 self.size = frame.size;
                 self.image =
                     Some(ctx.load_texture("video frame", frame.image, TextureOptions::LINEAR));
