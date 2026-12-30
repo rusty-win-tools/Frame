@@ -1,10 +1,25 @@
-# Rusty Frame
-
-![Rusty Frame](docs/images/banner.svg)
+<p align="center"><img src="docs/images/banner.svg" width="100%" alt="Rusty Frame: Search for on-screen text in local videos"></p>
+<h1 align="center"><img src="docs/images/icon.svg" width="40" height="40" align="middle" alt=""> Rusty Frame</h1>
+<p align="center"><a href="#windows-downloads">Install</a> &middot; <a href="#find-a-moment">Find a moment</a> &middot; <a href="#create-and-check-subtitles">Create and check subtitles</a> &middot; <a href="#accuracy-storage-and-privacy">Privacy</a> &middot; <a href="#local-build">Build</a> &middot; <a href="https://github.com/rusty-win-tools/Frame/blob/main/docs/images/icon.ico?raw=true">Windows icon</a></p>
 
 Find words in a video and prepare searchable, timed subtitles. **Search** reads words in the picture with Windows OCR. **Subtitles** searches the active video’s editable cues, whether typed, imported, derived from on-screen text or transcribed separately from audio. OCR is never presented as speech.
 
-[Download the latest release](https://github.com/rusty-win-tools/Frame/releases/latest) for Windows x64 or ARM64. Extract the ZIP and open **Frame.exe**. No FFmpeg installation or cloud account is required.
+## Windows downloads
+
+Sign in to GitHub with access to this repository. Check **Settings > System > About > System type** if you're unsure which file to use.
+
+| Your PC | Installer | Portable |
+| --- | --- | --- |
+| Intel or AMD (x64) | [Install x64](https://github.com/rusty-win-tools/Frame/releases/latest/download/Frame-windows-x64.msi) | [x64 ZIP](https://github.com/rusty-win-tools/Frame/releases/latest/download/Frame-windows-x64.zip) |
+| Windows on Arm (ARM64) | [Install ARM64](https://github.com/rusty-win-tools/Frame/releases/latest/download/Frame-windows-arm64.msi) | [ARM64 ZIP](https://github.com/rusty-win-tools/Frame/releases/latest/download/Frame-windows-arm64.zip) |
+
+- **Installer:** Close the app before updating. Run the MSI, then open **Rusty Frame** from Start. It installs for your account only. Uninstall in **Settings > Apps** without removing your data or portable copies.
+- **Portable:** Extract the ZIP to a folder and run `Frame.exe`. No setup is required.
+
+The [latest release](https://github.com/rusty-win-tools/Frame/releases/latest) includes standalone executables and checksums.
+To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt` (portable files) or `MSI-SHA256SUMS.txt` (installers).
+
+No FFmpeg installation or cloud account is required.
 
 ## Find a moment
 
@@ -50,3 +65,16 @@ cargo test --locked -- --include-ignored
 ```
 
 The optional native tests generate isolated videos in the project build directory. The silent H.264 test requires Windows Arial and en-US OCR; it covers decoding, timestamps, persisted search and drafts, rollback, chapters, seeking, PNG and subtitle export and no-overwrite checks. The speech test needs H.264/AAC codecs and installed Microsoft desktop SAPI voice and dictation support. It synthesizes speech into memory, encodes a video with a delayed voice track, then verifies real transcription and timing without OCR. Neither test uses a personal video or microphone.
+
+### Build the Windows installer
+
+From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newer:
+
+```powershell
+.\release.ps1 -Architecture x64
+.\installer\build.ps1 -Architecture x64
+```
+
+Use `arm64` in both commands for Windows on Arm. The installer script restores WiX 5.0.2
+in a temporary folder and checks the packaged executable against the ZIP before writing
+the MSI to `dist`.
