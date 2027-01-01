@@ -61,6 +61,13 @@ No FFmpeg installation or cloud account is required.
 
 Use Windows 10/11 with Media Foundation and the appropriate video codec. Windows N editions require the Media Feature Pack. Picture indexing additionally requires a Windows OCR language: install it through **Settings → Time & language → Language options** and restart if needed. MP4/H.264 is recommended. MOV, M4V, AVI, WMV, MKV, WebM, MPG, MPEG and M2TS depend on installed Windows support. Protected, damaged, unsupported or inaccessible recordings can fail. Make cloud placeholders available offline first. OCR quality depends on resolution, language, contrast and text size.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
