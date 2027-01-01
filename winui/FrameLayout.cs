@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Foundation;
 
 namespace RustyPreview;
 
@@ -12,70 +11,68 @@ public sealed partial class MainWindow
     {
         var text = Caption(value);
         text.TextWrapping = TextWrapping.Wrap;
+        text.TextTrimming = TextTrimming.None;
         return text;
     }
 
-    private static Panel FrameTools(params UIElement[] items)
+    private static Grid FrameColumns(FrameworkElement primary, FrameworkElement detail, double breakpoint = 760,
+        double weight = 1)
     {
-        var row = new FrameToolRow();
-        foreach (var item in items) row.Children.Add(item);
-        return row;
+        primary.VerticalAlignment = detail.VerticalAlignment = VerticalAlignment.Top;
+        var panels = RustyUi.Pair(primary, detail, breakpoint, weight);
+        panels.Padding = new Thickness(0, 0, 6, 2);
+        return panels;
     }
 
-    private sealed class FrameToolRow : Panel
+    private static Border FrameHeader(Grid content)
     {
-        protected override Size MeasureOverride(Size available)
-        {
-            foreach (var child in Children) child.Measure(available);
-            return Place(available.Width, false);
-        }
-
-        protected override Size ArrangeOverride(Size finalSize)
-        {
-            Place(finalSize.Width, true);
-            return finalSize;
-        }
-
-        private Size Place(double width, bool arrange)
-        {
-            double x = 0, y = 0, height = 0, used = 0;
-            foreach (var child in Children)
-            {
-                if (child.Visibility != Visibility.Visible) continue;
-                var size = child.DesiredSize;
-                if (x > 0 && x + size.Width > width)
-                {
-                    y += height + 8;
-                    x = height = 0;
-                }
-                if (arrange) child.Arrange(new Rect(x, y, size.Width, size.Height));
-                used = Math.Max(used, x + size.Width);
-                height = Math.Max(height, size.Height);
-                x += size.Width + 8;
-            }
-            return new Size(used, y + height);
-        }
+        var header = RustyUi.Inset(content);
+        header.Padding = new Thickness(12, 5, 14, 5);
+        return header;
     }
 
-    private static Grid FrameColumns(FrameworkElement primary, FrameworkElement detail, double breakpoint = 760)
+    private static Grid FrameScreen(params UIElement[] surfaces)
     {
-        var grid = new Grid { RowSpacing = 12, ColumnSpacing = 12 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetColumn(detail, 1);
-        grid.Children.Add(primary);
-        grid.Children.Add(detail);
-        grid.SizeChanged += (_, args) =>
+        var screen = new Grid
         {
-            bool wide = args.NewSize.Width >= breakpoint;
-            Grid.SetColumn(detail, wide ? 1 : 0);
-            Grid.SetRow(detail, wide ? 0 : 1);
-            grid.ColumnDefinitions[1].Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-            grid.ColumnSpacing = wide ? 12 : 0;
+            Height = 232, CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Black)
         };
-        return grid;
+        foreach (var surface in surfaces) screen.Children.Add(surface);
+        screen.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width > 0) screen.Height = Math.Clamp(args.NewSize.Width * 9 / 16, 172, 518);
+        };
+        return screen;
+    }
+
+    private sealed class FramePager
+    {
+        private readonly Button previous = IconButton("\uE76B", "Previous page");
+        private readonly Button next = IconButton("\uE76C", "Next page");
+        private int offset, size;
+        public Panel Commands { get; }
+
+        public FramePager()
+        {
+            Commands = RustyUi.Toolbar(previous, next);
+            Commands.Visibility = Visibility.Collapsed;
+        }
+
+        public void Bind(MainWindow owner, Func<int, Task> load)
+        {
+            previous.Click += async (_, _) => await owner.GuardAsync(() => load(Math.Max(0, offset - size)));
+            next.Click += async (_, _) => await owner.GuardAsync(() => load(offset + size));
+        }
+
+        public void Update(int first = 0, int pageSize = 0, int total = 0)
+        {
+            offset = first;
+            size = pageSize;
+            previous.IsEnabled = first > 0;
+            next.IsEnabled = first + pageSize < total;
+            Commands.Visibility = ShowIf(total > pageSize);
+        }
     }
 
     private void CopyFrameText(string value)

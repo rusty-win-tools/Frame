@@ -24,6 +24,13 @@ public sealed partial class MainWindow
         string Origin, int Selected, bool Pending, double Start, double End, string Text, double Line, int Anchor, string Name,
         bool Stale, string Query, bool Flagged);
 
+    private sealed record CaptionReading(int Number, string Start, string End, string Words, string Flag);
+
+    private static Grid CueTimes(CaptionReading? cue) =>
+        RustyUi.Cells((RustyUi.Cell(cue?.Number.ToString() ?? "Cue", true, cue == null), .6),
+            (RustyUi.Cell(cue?.Start ?? "Start", true, cue == null), 1.45),
+            (RustyUi.Cell(cue?.End ?? "End", true, cue == null), 1.45));
+
     private static string NormalizeCue(string value) =>
         string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
@@ -43,35 +50,51 @@ public sealed partial class MainWindow
         var source = JsonSerializer.SerializeToElement("Manual");
         var heading = Heading("Choose a video in Library");
         heading.TextTrimming = TextTrimming.CharacterEllipsis;
+        var workspace = new Grid { Visibility = Visibility.Collapsed };
+        var empty = RustyUi.Empty("\uE7F0", "Choose a video for subtitles",
+            "Open a local video to link it without OCR, or select a video in Library to load its saved draft.");
         var choice = new ComboBox { Header = "Subtitle video", HorizontalAlignment = HorizontalAlignment.Stretch };
-        var status = Caption("Use an existing index, a sidecar file or local speech to start a track.");
-        status.TextWrapping = TextWrapping.Wrap;
+        var status = FrameNote("Use an existing index, a sidecar file or local speech to start a track.");
         var staleNotice = FrameNote("The source changed since this draft was saved. Check timing before saving against this version.");
         staleNotice.Visibility = Visibility.Collapsed;
-        var find = new TextBox { PlaceholderText = "Find words in this draft", Width = 254, MaxLength = 500 };
+        var find = new TextBox { PlaceholderText = "Find words in this draft  ·  Ctrl+F", MaxLength = 500 };
         AutomationProperties.SetName(find, "Search draft captions");
-        var list = FrameList("Draft captions", 180);
+        var list = FrameList("Draft captions", 250);
+        list.Header = FrameHeader(CueTimes(null));
+        list.ContainerContentChanging += (_, args) =>
+        {
+            if (args.InRecycleQueue || args.Item is not CaptionReading entry) return;
+            var snippet = RustyUi.Cell(entry.Flag + entry.Words);
+            snippet.TextWrapping = TextWrapping.Wrap;
+            snippet.MaxLines = 2;
+            var row = FramePanel(CueTimes(entry), snippet);
+            row.Spacing = 3;
+            AutomationProperties.SetName(row, $"Cue {entry.Number}, {entry.Start} to {entry.End}, {snippet.Text}");
+            args.ItemContainer.Content = row;
+            args.Handled = true;
+        };
         var flagged = new CheckBox { Content = "Flagged only" };
         var warnings = FrameNote("");
         var cueInfo = FrameNote("");
         var fix = new Button { Visibility = Visibility.Collapsed };
         var name = new TextBox { Header = "Export name, without extension", MaxLength = 200 };
-        var clock = new TextBox { Header = "Timestamp", PlaceholderText = "HH:MM:SS.mmm", Width = 166, MaxLength = 19 };
-        var begin = new NumberBox { Header = "Start (ms)", Width = 146, Minimum = 0, SmallChange = 100, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        var finish = new NumberBox { Header = "End (ms)", Width = 146, Minimum = 1, SmallChange = 100, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        var line = new NumberBox { Header = "VTT line (%)", Width = 112, Minimum = 0, Maximum = 100, Value = 95, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        var anchor = new ComboBox { Header = "Anchor", ItemsSource = new[] { "Start", "Center", "End" }, SelectedIndex = 2 };
-        var reserved = new Slider { Header = "Reserve controls · 15%", Minimum = 0, Maximum = 40, StepFrequency = 1, Value = 15, Width = 218 };
+        var clock = new TextBox { Header = "Timestamp", PlaceholderText = "HH:MM:SS.mmm", MaxLength = 19 };
+        var begin = new NumberBox { Header = "Start (ms)", Minimum = 0, SmallChange = 100, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var finish = new NumberBox { Header = "End (ms)", Minimum = 1, SmallChange = 100, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var line = new NumberBox { Header = "VTT line (%)", Minimum = 0, Maximum = 100, Value = 95, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var anchor = new ComboBox { Header = "Anchor", ItemsSource = new[] { "Start", "Center", "End" }, SelectedIndex = 2, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var reserved = new Slider { Header = "Reserve controls · 15%", Minimum = 0, Maximum = 40, StepFrequency = 1, Value = 15 };
         var text = new TextBox { Header = "Caption", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 76, MaxHeight = 150, MaxLength = 8192 };
         var cancel = CancelFrameJob();
         cancel.Visibility = Visibility.Collapsed;
-        var editArea = new ScrollViewer { VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var editArea = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var listArea = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var cueFields = new Grid();
         int selected = -1, controls = 15, firstIssue = -1, clipped = 0;
         bool rendering = false, changed = false, choosingVideo = false, stale = false;
         string origin = "Manual";
         int[] visible = [];
-        var review = new List<(string Words, string Label, bool Flagged)>();
+        var review = new List<CaptionReading>();
         var risks = new HashSet<int>();
         IndexedVideo Video() => current ?? throw new InvalidOperationException("Choose a video in Library first.");
         void UpdateChoice()
@@ -109,17 +132,18 @@ public sealed partial class MainWindow
             bool previous = rendering;
             rendering = true;
             var query = NormalizeCue(find.Text);
-            var labels = new List<string>();
+            var labels = new List<CaptionReading>();
             var indices = new List<int>();
             for (int index = 0; index < review.Count; index++)
             {
                 var item = review[index];
-                if ((flagged.IsChecked == true && !item.Flagged) || !item.Words.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
-                labels.Add(item.Label);
+                if ((flagged.IsChecked == true && item.Flag.Length == 0) || !item.Words.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+                labels.Add(item);
                 indices.Add(index);
             }
             visible = indices.ToArray();
             list.ItemsSource = labels;
+            list.Visibility = ShowIf(labels.Count > 0);
             list.SelectedIndex = Array.IndexOf(visible, selected);
             warnings.Text = review.Count == 0 ? "No cues yet. Import, transcribe or add a cue here." :
                 visible.Length == 0 ? "No matching cues. Clear the search or change the filter." :
@@ -153,7 +177,7 @@ public sealed partial class MainWindow
                 if (issue != null && firstIssue < 0) firstIssue = i;
                 var flag = issue != null ? "Fix · " : cut ? "Clips · " : covered ? "Control risk · " : "";
                 var words = NormalizeCue(cue.Text);
-                review.Add((words, $"{i + 1:00}   {FrameTime(cue.Start)} – {FrameTime(cue.End)}   {flag}{words}", cut || covered || issue != null));
+                review.Add(new CaptionReading(i + 1, FrameTime(cue.Start), FrameTime(cue.End), words, flag));
             }
             fix.Visibility = ShowIf(firstIssue >= 0);
             if (firstIssue >= 0) fix.Content = $"Fix cue {firstIssue + 1} before saving";
@@ -200,6 +224,7 @@ public sealed partial class MainWindow
             rendering = true;
             selected = index;
             var cue = index < 0 ? null : cues[index];
+            cueFields.Visibility = ShowIf(cue != null);
             cueInfo.Text = cue == null ? "Select a cue to edit it." :
                 $"Cue {index + 1} · {FrameTime(cue.Start)} – {FrameTime(cue.End)}   {CueIssue(cue, Video().Duration)}";
             list.SelectedIndex = Array.IndexOf(visible, selected);
@@ -220,7 +245,9 @@ public sealed partial class MainWindow
             Rebuild();
             ShowCue(cues.Count == 0 ? -1 : Math.Clamp(index, 0, cues.Count - 1));
             if (list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem);
-            heading.Text = $"{current?.Name} · {cues.Count} cues";
+            workspace.Visibility = ShowIf(current != null);
+            empty.Visibility = ShowIf(current == null);
+            heading.Text = cues.Count == 1 ? "1 cue" : $"{cues.Count:N0} cues";
             status.Text = $"{origin}{(captionsDirty ? " · Unsaved draft" : " · Local draft")}";
             staleNotice.Visibility = ShowIf(stale);
             UpdateChoice();
@@ -490,30 +517,30 @@ public sealed partial class MainWindow
             args.Handled = true;
             await GuardAsync(() => FindAsync(1));
         };
-        var actions = FrameTools(
+        var actions = RustyUi.Toolbar(
             ActionButton("From screen OCR", () => ReplaceAsync("ocr")),
             ActionButton("Transcribe speech", () => ReplaceAsync("speech")),
             ActionButton("Import SRT / VTT", () => ReplaceAsync("import")),
             ActionButton("Reload", () => LoadDraftAsync(true)), cancel);
-        var editing = FrameTools(
+        var add = ActionButton("New cue here", () =>
+        {
+            Apply();
+            var video = Video();
+            if (cues.Count >= 20000) throw new InvalidOperationException("A draft can contain at most 20,000 cues.");
+            monitor.Pause();
+            long ms = monitor.Position;
+            ms = Math.Clamp(ms, 0, video.Duration - 1);
+            cues.Add(new FrameCue(ms, Math.Min(ms + 2500, video.Duration), "", 95, "End"));
+            captionsDirty = true;
+            flagged.IsChecked = false;
+            find.Text = "";
+            Refresh(cues.Count - 1);
+            changed = true;
+            text.Focus(FocusState.Keyboard);
+            return Task.CompletedTask;
+        });
+        var editing = RustyUi.Toolbar(
             ActionButton("Apply", () => { Apply(); return Task.CompletedTask; }, true),
-            ActionButton("New cue here", () =>
-            {
-                Apply();
-                var video = Video();
-                if (cues.Count >= 20000) throw new InvalidOperationException("A draft can contain at most 20,000 cues.");
-                monitor.Pause();
-                long ms = monitor.Position;
-                ms = Math.Clamp(ms, 0, video.Duration - 1);
-                cues.Add(new FrameCue(ms, Math.Min(ms + 2500, video.Duration), "", 95, "End"));
-                captionsDirty = true;
-                flagged.IsChecked = false;
-                find.Text = "";
-                Refresh(cues.Count - 1);
-                changed = true;
-                text.Focus(FocusState.Keyboard);
-                return Task.CompletedTask;
-            }),
             ActionButton("Seek", () =>
             {
                 Apply();
@@ -555,17 +582,24 @@ public sealed partial class MainWindow
             Refresh(selected);
         });
         listArea.Content = FramePanel(find,
-            FrameTools(ActionButton("Previous", () => FindAsync(-1)), ActionButton("Next", () => FindAsync(1)), flagged),
-            warnings, fix, list, FrameTools(reserved, liftAll));
-        editArea.Content = FramePanel(cueInfo, text, editing,
-            FrameTools(begin, finish, UseTime("Start here", begin, false), UseTime("End here", finish, false)),
-            FrameTools(clock, UseTime("Set start", begin, true), UseTime("Set end", finish, true), line, anchor),
+            RustyUi.Toolbar(ActionButton("Previous", () => FindAsync(-1)), ActionButton("Next", () => FindAsync(1)), flagged),
+            warnings, fix, list);
+        var setTime = RustyUi.Toolbar(UseTime("Set start", begin, true), UseTime("Set end", finish, true));
+        setTime.VerticalAlignment = VerticalAlignment.Bottom;
+        cueFields.Children.Add(FramePanel(cueInfo, text, editing,
+            RustyUi.Pair(FramePanel(begin, UseTime("Start here", begin, false)),
+                FramePanel(finish, UseTime("End here", finish, false)), 314),
+            RustyUi.Pair(clock, setTime, 366, .9), RustyUi.Pair(line, anchor, 260)));
+        editArea.Content = FramePanel(Row(heading, new Grid(), add), cueFields, reserved, liftAll,
             FrameNote("Flags estimate wrapping and control-bar overlap. Move clear places captions above the reserved area. WebVTT requests this placement; SRT stores text and timing only."));
-        var panel = new ScrollViewer { Content = FramePanel(Card(FramePanel(choice, heading, actions, status, staleNotice)),
-            FrameColumns(Card(listArea), Card(monitor.Surface)), Card(editArea),
-            Card(FramePanel(name, FrameTools(ActionButton("Export SRT", () => WriteAsync("srt")),
-                ActionButton("Export WebVTT", () => WriteAsync("vtt"))),
-                FrameNote("Export the whole draft to a new UTF-8 file, in time order. Existing files and saved drafts are never replaced by export.")))) };
+        var export = Card(FramePanel(name, RustyUi.Toolbar(ActionButton("Export SRT", () => WriteAsync("srt")),
+            ActionButton("Export WebVTT", () => WriteAsync("vtt"))),
+            FrameNote("Export the whole draft to a new UTF-8 file, in time order. Existing files and saved drafts are never replaced by export.")));
+        var session = Card(FramePanel(RustyUi.Pair(choice, FramePanel(status, staleNotice), 682), actions));
+        workspace.Children.Add(FramePanel(session,
+            FrameColumns(FramePanel(Card(monitor.Surface), Card(listArea)), FramePanel(Card(editArea), export), 794, 1.1)));
+        var panel = new ScrollViewer { Content = new Grid { Children = { empty, workspace } } };
+        panel.SizeChanged += (_, args) => list.MaxHeight = Math.Clamp(args.NewSize.Height - 475, 184, 645);
         panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
         {
             if (panel.Visibility != Visibility.Visible) monitor.Pause();
@@ -581,6 +615,6 @@ public sealed partial class MainWindow
             if (replaced) GoTo(3);
         };
         AddPage("Subtitles", "\uE7F0", panel, () => LoadDraftAsync(),
-            FrameBar(ActionButton("Open video", linkVideo), ActionButton("Save draft", saveCaptionDraft, true)));
+            RustyUi.Toolbar(ActionButton("Open video", linkVideo), ActionButton("Save draft", saveCaptionDraft, true)));
     }
 }

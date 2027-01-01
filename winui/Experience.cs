@@ -52,17 +52,25 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static StackPanel FrameBar(params UIElement[] elements)
+    private static Grid LibraryRow(IndexedVideo? video)
     {
-        var panel = FramePanel(elements);
-        panel.Spacing = 8;
-        panel.Orientation = Orientation.Horizontal;
-        return panel;
+        bool header = video == null;
+        string readable = video == null ? "With text" : video.Samples == 0 ? "Linked" : $"{video.Readable:N0}/{video.Samples:N0}";
+        var row = RustyUi.Cells((RustyUi.Cell(video?.Name ?? "Video", muted: header), 2),
+            (RustyUi.Cell(video?.Time ?? "Duration", true, header), 1.48),
+            (RustyUi.Cell(readable, true, header), 1.42),
+            (RustyUi.Cell(video?.Chapters.ToString("N0") ?? "Chapters", true, header), 1));
+        if (video != null)
+        {
+            AutomationProperties.SetName(row, video.Summary);
+            ToolTipService.SetToolTip(row, video.Path);
+        }
+        return row;
     }
 
     private static ListView FrameList(string label, int height)
     {
-        var list = new ListView { Height = height };
+        var list = new ListView { MaxHeight = height, ItemContainerStyle = StyleFor("ResultItem") };
         AutomationProperties.SetName(list, label);
         return list;
     }
@@ -85,6 +93,7 @@ public sealed partial class MainWindow
         if (frameBusy) throw new InvalidOperationException("Finish the current operation first.");
         frameBusy = true;
         cancel.Visibility = Visibility.Visible;
+        cancel.StartBringIntoView();
         status.Text = "Preparing…";
         frameProgress?.Invoke(status.Text, 0);
         try
@@ -134,26 +143,44 @@ public sealed partial class MainWindow
             return dirty == 0 || await ConfirmAsync("Discard caption edits?",
                 $"{dirty} unsaved draft(s). Cancel to save each draft in Subtitles. Exported copies will not be affected.", "Discard");
         };
-        var library = FrameList("Indexed and linked videos", 246);
+        var library = FrameList("Indexed and linked videos", 382);
+        library.Header = FrameHeader(LibraryRow(null));
+        library.ContainerContentChanging += (_, args) =>
+        {
+            if (args.InRecycleQueue || args.Item is not IndexedVideo video) return;
+            args.ItemContainer.Content = LibraryRow(video);
+            args.Handled = true;
+        };
+        var libraryBody = new Grid();
+        var emptyLibrary = RustyUi.Empty("\uE8F1", "No videos in the library",
+            "Add videos or a folder to review them for indexing. Link a video without OCR to work on subtitles only.");
         var path = new TextBlock { IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap };
         var details = FrameNote("Add videos or link a local video for subtitles. You can also drop files and folders here.");
         var libraryCount = Heading("Your library");
         var libraryInfo = Caption("Add a local video. Searching pictures requires Windows OCR.");
         libraryInfo.TextWrapping = TextWrapping.Wrap;
-        var lang = new ComboBox { Header = "OCR language", ItemsSource = new[] { "Windows default" }, SelectedIndex = 0 };
-        var interval = new ComboBox { Header = "Sample every", ItemsSource = new[] { "250 ms", "500 ms", "1 second", "2 seconds", "5 seconds", "10 seconds", "30 seconds" }, SelectedIndex = 2 };
+        var lang = new ComboBox { Header = "OCR language", ItemsSource = new[] { "Windows default" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var interval = new ComboBox { Header = "Sample every", ItemsSource = new[] { "250 ms", "500 ms", "1 second", "2 seconds", "5 seconds", "10 seconds", "30 seconds" }, SelectedIndex = 2, HorizontalAlignment = HorizontalAlignment.Stretch };
         var indexCancel = CancelFrameJob();
         indexCancel.Visibility = Visibility.Collapsed;
-        var searchInput = new TextBox { PlaceholderText = "Words visible in a video", MaxLength = 500, Width = 272 };
+        var searchInput = new TextBox { PlaceholderText = "Find words in the picture  ·  Ctrl+F", MaxLength = 500 };
         AutomationProperties.SetName(searchInput, "Search on-screen text");
-        var scope = new ComboBox { Width = 190 };
+        var scope = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(scope, "Search scope");
-        var results = FrameList("Recognized text by timestamp", 310);
+        var results = FrameList("Recognized text by timestamp", 512);
+        var resultPager = new FramePager();
+        results.Visibility = Visibility.Collapsed;
+        results.Header = FrameHeader(RustyUi.Cells((RustyUi.Cell("Video", muted: true), 1.9), (RustyUi.Cell("Time", true, true), 1)));
         results.IsItemClickEnabled = true;
-        var resultInfo = Caption("Enter words, or choose one video and leave the search blank.");
-        resultInfo.TextWrapping = TextWrapping.Wrap;
-        var player = new MediaPlayerElement { AutoPlay = false, AreTransportControlsEnabled = false, Height = 238 };
-        var still = new Image { Height = 238, Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
+        var resultInfo = FrameNote("Enter words, or choose one video and leave the search blank.");
+        var player = new MediaPlayerElement { AutoPlay = false, AreTransportControlsEnabled = false };
+        var still = new Image { Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetName(still, "Decoded frame for slide export");
+        var momentBody = new Grid { Visibility = Visibility.Collapsed };
+        var noMoment = RustyUi.Empty("\uE714", "Inspect a frame",
+            "Select a reading or chapter to see its video, step through frames and save a full-resolution PNG.");
+        var transport = new Grid();
+        var saveControls = new Grid();
         var stepInfo = FrameNote("");
         var frameSlider = new Slider { Minimum = 0, Maximum = 1, IsEnabled = false, StepFrequency = 1 };
         AutomationProperties.SetName(frameSlider, "Selected frame time in milliseconds");
@@ -161,14 +188,15 @@ public sealed partial class MainWindow
         var matched = Heading("No moment selected");
         matched.TextTrimming = TextTrimming.CharacterEllipsis;
         var words = new TextBlock { IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap };
-        var chapterList = FrameList("Chapter thumbnails", 340);
+        var recognized = RustyUi.Inset(new ScrollViewer { Content = words, MaxHeight = 120 });
+        var chapterList = FrameList("Chapter thumbnails", 498);
+        var chapterPager = new FramePager();
         chapterList.IsItemClickEnabled = true;
         var chapterVideo = new ComboBox { Header = "Chapter video", HorizontalAlignment = HorizontalAlignment.Stretch };
         var chapterInfo = FrameNote("Index a video to identify scene changes.");
         var slideName = new TextBox { Header = "PNG name · optional", PlaceholderText = "Video name and timestamp", MaxLength = 240 };
         var slidesCancel = CancelFrameJob();
         slidesCancel.Visibility = Visibility.Collapsed;
-        int offset = 0, chapterOffset = 0, searchPage = 0, chapterPage = 0, searchTotal = 0, chapterTotal = 0;
         bool initialized = false, seeking = false, showingStill = false, settingSlider = false;
         bool refreshing = false, choosingChapter = false;
         long requested = 0, stillPts = 0, stillRequest = 0, queryVersion = 0, chapterVersion = 0;
@@ -204,6 +232,8 @@ public sealed partial class MainWindow
             frameSource?.Dispose();
             frameSource = null;
             activeMoment = null;
+            momentBody.Visibility = Visibility.Collapsed;
+            noMoment.Visibility = Visibility.Visible;
             still.Source = null;
             still.Visibility = Visibility.Collapsed;
             player.Visibility = Visibility.Visible;
@@ -227,15 +257,19 @@ public sealed partial class MainWindow
                 chapterVersion++;
                 searchDelay.Stop();
                 videos = updated;
-                libraryCount.Text = videos.Length == 0 ? "No videos yet" : $"Your library · {videos.Length:N0} videos";
-                library.ItemsSource = videos.Select(v => v.Summary).ToArray();
+                libraryCount.Text = videos.Length == 1 ? "1 video" : $"{videos.Length:N0} videos";
+                libraryBody.Visibility = ShowIf(videos.Length > 0);
+                emptyLibrary.Visibility = ShowIf(videos.Length == 0);
+                library.ItemsSource = videos;
                 library.SelectedIndex = videos.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(videos, v => v.Id == active));
                 scope.ItemsSource = videos.Select(v => v.Name).Prepend("All indexed videos").ToArray();
                 scope.SelectedIndex = Array.FindIndex(videos, v => v.Id == scoped) + 1;
                 results.Items.Clear();
+                results.Visibility = Visibility.Collapsed;
                 chapterList.Items.Clear();
-                resultInfo.Text = videos.Length == 0 ? "Add videos or drop a folder in Library to index words in the picture." : "Enter words or browse one video.";
-                searchTotal = offset = chapterTotal = chapterOffset = 0;
+                resultInfo.Text = videos.Length == 0 ? "Add videos (Ctrl+O) or drop a folder to review it for indexing." : "Enter words or browse one video.";
+                resultPager.Update();
+                chapterPager.Update();
                 initialized = true;
             }
             finally { refreshing = false; }
@@ -323,6 +357,9 @@ public sealed partial class MainWindow
                 long request = ++stillRequest;
                 playing = null;
                 activeMoment = match;
+                noMoment.Visibility = Visibility.Collapsed;
+                momentBody.Visibility = Visibility.Visible;
+                transport.Visibility = saveControls.Visibility = Visibility.Collapsed;
                 seekDelay.Stop();
                 framePlayer?.Pause();
                 still.Visibility = Visibility.Collapsed;
@@ -333,10 +370,12 @@ public sealed partial class MainWindow
                 matched.Text = $"{match.Time} · {video.Name}";
                 ToolTipService.SetToolTip(matched, video.Path);
                 words.Text = match.Text;
+                recognized.Visibility = ShowIf(!string.IsNullOrEmpty(match.Text));
                 var info = await CallAsync(new { op = "source", id = match.Id });
                 if (frameClosed || request != stillRequest) return;
                 requested = match.Pts;
                 playing = video;
+                transport.Visibility = saveControls.Visibility = Visibility.Visible;
                 settingSlider = true;
                 frameSlider.Maximum = Math.Max(1, video.Duration - 1);
                 frameSlider.IsEnabled = true;
@@ -443,32 +482,34 @@ public sealed partial class MainWindow
             ulong? id = scope.SelectedIndex > 0 ? videos[scope.SelectedIndex - 1].Id : null;
             if (id == null && string.IsNullOrWhiteSpace(searchInput.Text))
             {
-                searchTotal = offset = 0;
                 results.Items.Clear();
+                results.Visibility = Visibility.Collapsed;
+                resultPager.Update();
                 resultInfo.Text = "Enter words in the picture, or choose one video to browse every reading.";
                 return;
             }
             resultInfo.Text = "Searching the local index…";
             var response = await CallAsync(new { op = "search", query = searchInput.Text, id, offset = pageOffset });
             if (frameClosed || version != queryVersion) return;
-            offset = pageOffset;
-            searchPage = response.GetProperty("size").GetInt32();
-            searchTotal = response.GetProperty("total").GetInt32();
+            int searchTotal = response.GetProperty("total").GetInt32();
+            resultPager.Update(pageOffset, response.GetProperty("size").GetInt32(), searchTotal);
             results.Items.Clear();
             foreach (var item in response.GetProperty("items").Deserialize<Moment[]>(FrameJson) ?? [])
             {
                 var snippet = item.Text.Replace('\n', ' ');
                 var text = new TextBlock { Text = snippet, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
                 var video = videos.First(v => v.Id == item.Id);
-                var row = FramePanel(Caption($"{item.Time}   ·   {video.Name}"), text);
+                var row = FramePanel(RustyUi.Cells((RustyUi.Cell(video.Name, muted: true), 1.9),
+                    (RustyUi.Cell(item.Time, numeric: true), 1)), text);
                 row.Tag = item;
                 ToolTipService.SetToolTip(row, video.Path);
+                AutomationProperties.SetName(row, $"{video.Name}, {item.Time}, {snippet}");
                 row.Spacing = 3;
-                row.Margin = new Thickness(0, 5, 0, 5);
                 results.Items.Add(row);
             }
+            results.Visibility = ShowIf(results.Items.Count > 0);
             resultInfo.Text = searchTotal == 0 ? "No matching text. Try a shorter phrase or a smaller sample interval." :
-                $"Showing {offset + 1}–{offset + results.Items.Count} of {searchTotal} readings";
+                $"Showing {pageOffset + 1:N0}–{pageOffset + results.Items.Count:N0} of {searchTotal:N0} readings";
             if (seekFirst && results.Items.Count > 0 && results.Items[0] is FrameworkElement { Tag: Moment first })
             {
                 results.SelectedIndex = 0;
@@ -482,7 +523,8 @@ public sealed partial class MainWindow
             searchDelay.Stop();
             ClearMoment();
             results.Items.Clear();
-            searchTotal = offset = 0;
+            results.Visibility = Visibility.Collapsed;
+            resultPager.Update();
             searchDelay.Start();
         }
         searchDelay.Tick += async (_, _) =>
@@ -502,18 +544,18 @@ public sealed partial class MainWindow
             if (frameBusy) { chapterInfo.Text = "Finish the active task, then refresh chapters."; return; }
             long version = ++chapterVersion;
             chapterList.Items.Clear();
-            chapterTotal = 0;
+            chapterPager.Update();
+            chapterList.Visibility = Visibility.Collapsed;
             if (CurrentVideo() is not IndexedVideo video) { chapterInfo.Text = "Choose a video in Library."; return; }
             if (playing != null && playing.Id != video.Id) ClearMoment();
             chapterInfo.Text = "Reading chapter thumbnails…";
             var response = await CallAsync(new { op = "chapters", id = video.Id, offset = pageOffset });
             if (frameClosed || version != chapterVersion) return;
-            chapterOffset = pageOffset;
-            chapterPage = response.GetProperty("size").GetInt32();
-            chapterTotal = response.GetProperty("total").GetInt32();
+            int chapterTotal = response.GetProperty("total").GetInt32();
             foreach (var chapter in response.GetProperty("items").Deserialize<Moment[]>(FrameJson) ?? [])
             {
-                var image = new Image { Width = 112, Height = 76 };
+                var image = new Image { Height = 80, Stretch = Stretch.Uniform };
+                AutomationProperties.SetName(image, $"Chapter at {chapter.Time}");
                 if (chapter.Thumbnail != null)
                 {
                     using var stream = new InMemoryRandomAccessStream();
@@ -527,17 +569,25 @@ public sealed partial class MainWindow
                     if (frameClosed || version != chapterVersion) return;
                     image.Source = bitmap;
                 }
-                var text = new TextBlock { Text = string.IsNullOrWhiteSpace(chapter.Text) ? "Scene change" : chapter.Text, MaxLines = 2, TextWrapping = TextWrapping.Wrap };
-                var row = Row(image, FramePanel(Heading(chapter.Time), text), new Border());
+                var text = RustyUi.Cell(string.IsNullOrWhiteSpace(chapter.Text) ? "Scene change" : chapter.Text);
+                text.MaxLines = 2;
+                text.TextWrapping = TextWrapping.Wrap;
+                var summary = FramePanel(RustyUi.Cell(chapter.Time, numeric: true), text);
+                summary.Spacing = 4;
+                var row = RustyUi.Cells((image, 1), (summary, 1.45));
                 row.Tag = chapter;
+                AutomationProperties.SetName(row, $"{chapter.Time}, {text.Text}");
                 chapterList.Items.Add(row);
             }
-            chapterInfo.Text = chapterTotal == 0 ? "Linked for subtitles only. Choose Reindex selected in Library to find chapters." : $"Chapters {chapterOffset + 1}–{chapterOffset + chapterList.Items.Count} of {chapterTotal}";
+            chapterList.Visibility = ShowIf(chapterList.Items.Count > 0);
+            chapterPager.Update(pageOffset, response.GetProperty("size").GetInt32(), chapterTotal);
+            chapterInfo.Text = chapterTotal == 0 ? "No chapters. Choose Reindex selected in Library to find scene changes." :
+                $"Chapters {pageOffset + 1:N0}–{pageOffset + chapterList.Items.Count:N0} of {chapterTotal:N0}";
         }
 
-        var searchCard = Card(FramePanel(resultInfo, results, FrameTools(
-            ActionButton("Previous", () => SearchAsync(Math.Max(0, offset - searchPage))),
-            ActionButton("Next", () => offset + searchPage < searchTotal ? SearchAsync(offset + searchPage) : Task.CompletedTask))));
+        resultPager.Bind(this, offset => SearchAsync(offset));
+        chapterPager.Bind(this, ChaptersAsync);
+        var searchCard = Card(FramePanel(Row(new Grid(), resultInfo, resultPager.Commands), results));
         async Task SaveSlideAsync()
         {
             if (frameBusy || captionsBusy || reviewingFrame) throw new InvalidOperationException("Finish the active task first.");
@@ -557,14 +607,19 @@ public sealed partial class MainWindow
             }
             finally { frameBusy = false; }
         }
-        var videoCard = Card(FramePanel(matched, player, still, stepInfo, frameSlider,
-            FrameTools(ActionButton("−1 s", () => TransportAsync(-1)), ActionButton("Play / pause", () => TransportAsync(0)),
-                ActionButton("+1 s", () => TransportAsync(1))),
-            FrameTools(ActionButton("Previous frame", () => StillAsync(DisplayedTime(), -1)),
-                ActionButton("Still", () => StillAsync(DisplayedTime())),
-                ActionButton("Next frame", () => StillAsync(DisplayedTime(), 1))),
-            new ScrollViewer { Content = words, MaxHeight = 132 },
-            FrameTools(ActionButton("Match", () => playing != null ? MoveAsync(requested) :
+        var play = ActionButton("Play / pause", () => TransportAsync(0));
+        ToolTipService.SetToolTip(play, "Toggle silent playback (Space)");
+        transport.Children.Add(FramePanel(FrameScreen(player, still), frameSlider,
+            RustyUi.Toolbar(ActionButton("−1 s", () => TransportAsync(-1)), play,
+                ActionButton("+1 s", () => TransportAsync(1)), ActionButton("Still", () => StillAsync(DisplayedTime())),
+                ActionButton("Previous frame", () => StillAsync(DisplayedTime(), -1)),
+                ActionButton("Next frame", () => StillAsync(DisplayedTime(), 1)))));
+        var saveSlide = ActionButton("Save slide", SaveSlideAsync, true);
+        ToolTipService.SetToolTip(saveSlide, "Save this frame as a new PNG (Ctrl+S)");
+        saveSlide.VerticalAlignment = VerticalAlignment.Bottom;
+        saveControls.Children.Add(RustyUi.Pair(slideName, saveSlide, 366, 2));
+        var momentActions = RustyUi.Toolbar(
+            ActionButton("Return to match", () => playing != null ? MoveAsync(requested) :
                 activeMoment != null ? ShowMomentAsync(activeMoment) : Task.CompletedTask),
             ActionButton("Copy text", () =>
             {
@@ -574,7 +629,9 @@ public sealed partial class MainWindow
             {
                 if (activeMoment != null) CopyFrameText(activeMoment.Time);
                 return Task.CompletedTask;
-            })), slideName, ActionButton("Save slide", SaveSlideAsync, true)));
+            }));
+        momentBody.Children.Add(Card(FramePanel(matched, transport, stepInfo, recognized, momentActions, saveControls)));
+        var videoCard = new Grid { Children = { noMoment, momentBody } };
         var searchSlot = new Border();
         var chapterSlot = new Border();
         void PlacePreview(Border target)
@@ -583,13 +640,16 @@ public sealed partial class MainWindow
             searchSlot.Child = chapterSlot.Child = null;
             target.Child = videoCard;
         }
+        var searchActions = RustyUi.Toolbar(ActionButton("Search", () => SearchAsync(0), true),
+            ActionButton("Clear", () => { searchInput.Text = ""; return Task.CompletedTask; }));
+        var searchFields = RustyUi.Pair(searchInput, scope, 454, 1.55);
         var searchPageView = new ScrollViewer
         {
-            Content = FramePanel(FrameTools(searchInput, scope, ActionButton("Search", () => SearchAsync(0), true),
-                ActionButton("Clear", () => { searchInput.Text = ""; return Task.CompletedTask; })),
-                FrameNote("Search sampled words in the picture. Case and repeated spaces are ignored. Enter seeks the first result."),
-                FrameColumns(searchCard, searchSlot))
+            Content = FramePanel(Card(FramePanel(Row(new Grid(), searchFields, searchActions),
+                FrameNote("Search sampled words in the picture. Enter seeks the first result. Select one video and leave the search blank to browse."))),
+                FrameColumns(searchCard, searchSlot, 754, .84))
         };
+        searchPageView.SizeChanged += (_, args) => results.MaxHeight = Math.Clamp(args.NewSize.Height - 204, 216, 920);
         void PauseWhenHidden(FrameworkElement page) => page.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
         {
             if (page.Visibility != Visibility.Visible)
@@ -601,14 +661,15 @@ public sealed partial class MainWindow
             }
         });
         PauseWhenHidden(searchPageView);
+        var importer = FrameImport(lang, interval, libraryInfo, indexCancel, Selected, RefreshAsync);
+        ReceivePathsAsync = importer.Receive;
         AddPage("Search video text", "\uE721", searchPageView, async () =>
         {
             PlacePreview(searchSlot);
             if (!initialized) await RefreshAsync();
-        }, ActionButton("Library", () => { GoTo(1); return Task.CompletedTask; }));
+        }, RustyUi.Toolbar(ActionButton("Library", () => { GoTo(1); return Task.CompletedTask; }),
+            ActionButton("Add videos", importer.Pick, true)));
 
-        var importer = FrameImport(lang, interval, libraryInfo, indexCancel, Selected, RefreshAsync);
-        ReceivePathsAsync = importer.Receive;
         library.DoubleTapped += (_, _) => { if (CurrentVideo() is IndexedVideo item) GoTo(item.Samples == 0 ? 3 : 2); };
         async Task BrowseAsync(IndexedVideo video)
         {
@@ -633,7 +694,7 @@ public sealed partial class MainWindow
             actions.Add(("Copy path", () => { CopyFrameText(video.Path); return Task.CompletedTask; }));
             return actions;
         });
-        var management = Card(FramePanel(libraryCount, library, path, details, FrameTools(
+        var management = Card(FramePanel(libraryCount, library, RustyUi.Inset(FramePanel(path, details)), RustyUi.Toolbar(
             ActionButton("Browse text", () => BrowseAsync(Selected())),
             ActionButton("Chapters", () => { Selected(); GoTo(2); return Task.CompletedTask; }),
             ActionButton("Subtitles", () => { Selected(); GoTo(3); return Task.CompletedTask; }),
@@ -663,19 +724,24 @@ public sealed partial class MainWindow
                 }
                 finally { frameBusy = false; }
             }))));
-        AddPage("Library", "\uE8F1", new ScrollViewer { Content = FramePanel(importer.Options, management) },
+        libraryBody.Children.Add(management);
+        var libraryView = new ScrollViewer
+        {
+            Content = FrameColumns(new Grid { Children = { emptyLibrary, libraryBody } }, importer.Options, 842, 1.42)
+        };
+        libraryView.SizeChanged += (_, args) => library.MaxHeight = Math.Clamp(args.NewSize.Height - 264, 184, 860);
+        AddPage("Library", "\uE8F1", libraryView,
             async () =>
             {
                 if (!initialized) await RefreshAsync();
                 await importer.Initialize();
             },
             commands: ActionButton("Link without OCR", importer.Link));
-        var chapters = FramePanel(chapterVideo, chapterInfo, chapterList, FrameTools(
-            ActionButton("Previous", () => ChaptersAsync(Math.Max(0, chapterOffset - chapterPage))),
-            ActionButton("Next", () => chapterOffset + chapterPage < chapterTotal ? ChaptersAsync(chapterOffset + chapterPage) : Task.CompletedTask),
-            ActionButton("Refresh", () => ChaptersAsync(0)), slidesCancel),
+        var chapters = FramePanel(chapterVideo, chapterInfo,
+            RustyUi.Toolbar(ActionButton("Refresh", () => ChaptersAsync(0)), chapterPager.Commands, slidesCancel), chapterList,
             FrameNote("Chapters mark the first sampled frame and visual changes. Select a thumbnail to seek or export all full-resolution PNGs."));
-        var chapterView = new ScrollViewer { Content = FrameColumns(Card(chapters), chapterSlot) };
+        var chapterView = new ScrollViewer { Content = FrameColumns(Card(chapters), chapterSlot, 754, .83) };
+        chapterView.SizeChanged += (_, args) => chapterList.MaxHeight = Math.Clamp(args.NewSize.Height - 238, 206, 900);
         PauseWhenHidden(chapterView);
         chapterVideo.SelectionChanged += async (_, _) =>
         {
