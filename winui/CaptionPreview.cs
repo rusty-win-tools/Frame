@@ -30,7 +30,7 @@ public sealed partial class MainWindow
             Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
         };
         private readonly Border label = new() { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(206, 0, 0, 0)) };
-        private readonly TextBlock info = Caption("Choose a video to preview captions.");
+        private readonly TextBlock info = FrameNote("Choose a video to preview captions.");
         private readonly Slider slider = new() { Minimum = 0, Maximum = 1, StepFrequency = 1 };
         private MediaPlayer? player;
         private MediaSource? source;
@@ -50,21 +50,19 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(video, "Silent caption preview");
             AutomationProperties.SetName(still, "Decoded frame for caption placement");
             AutomationProperties.SetName(slider, "Subtitle playhead in milliseconds");
-            info.TextWrapping = TextWrapping.Wrap;
             label.Child = text;
             layer.Children.Add(band);
             layer.Children.Add(label);
-            var screen = new Grid
-            {
-                Height = 286, Background = new SolidColorBrush(Microsoft.UI.Colors.Black),
-                Children = { video, still, layer }
-            };
+            var screen = FrameScreen(video, still, layer);
             Task Transport(int step) { Move(step); return Task.CompletedTask; }
-            Surface = FramePanel(screen, info, slider, FrameTools(
-                owner.ActionButton("−1 s", () => Transport(-1)), owner.ActionButton("Play / pause", () => Transport(0), true),
-                owner.ActionButton("+1 s", () => Transport(1)),
-                owner.ActionButton("Previous frame", () => DecodeAsync(-1)),
-                owner.ActionButton("Next frame", () => DecodeAsync(1))));
+            var play = owner.ActionButton("Play / pause", () => Transport(0), true);
+            ToolTipService.SetToolTip(play, "Toggle silent playback (Space)");
+            var previous = IconButton("\uE892", "Decode previous frame");
+            var next = IconButton("\uE893", "Decode next frame");
+            previous.Click += async (_, _) => await owner.GuardAsync(() => DecodeAsync(-1));
+            next.Click += async (_, _) => await owner.GuardAsync(() => DecodeAsync(1));
+            Surface = FramePanel(screen, info, slider, RustyUi.Toolbar(previous,
+                owner.ActionButton("−1 s", () => Transport(-1)), play, owner.ActionButton("+1 s", () => Transport(1)), next));
             slider.ValueChanged += (_, _) => { if (!updating) Seek((long)slider.Value); };
             layer.SizeChanged += (_, _) => Draw();
             timer.Tick += (_, _) => Draw();

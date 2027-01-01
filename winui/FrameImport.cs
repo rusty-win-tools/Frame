@@ -17,23 +17,32 @@ public sealed partial class MainWindow
     private Action<int>? captionTransport;
     private FrameworkElement? captionView;
 
-    private (FrameworkElement Options, FrameworkElement Activity, Func<Task> Link, Func<string[], Task> Receive, Func<Task> Initialize)
+    private (FrameworkElement Options, FrameworkElement Activity, Func<Task> Link, Func<string[], Task> Receive,
+        Func<Task> Initialize, Func<Task> Pick)
         FrameImport(ComboBox lang, ComboBox interval, TextBlock status, Button cancel,
             Func<IndexedVideo> selected, Func<ulong?, Task> refresh)
     {
         int[] intervals = [250, 500, 1000, 2000, 5000, 10000, 30000];
         string[] roots = [], files = [], skipped = [];
-        var pending = FrameList("Selected input paths", 134);
+        var pending = FrameList("Selected input paths", 188);
         var selectedPath = FrameNote("");
         selectedPath.IsTextSelectionEnabled = true;
-        pending.SelectionChanged += (_, _) => selectedPath.Text = pending.SelectedItem as string ?? "";
-        var log = FrameList("Latest activity details", 138);
+        selectedPath.Visibility = Visibility.Collapsed;
+        pending.SelectionChanged += (_, _) =>
+        {
+            selectedPath.Text = pending.SelectedItem as string ?? "";
+            selectedPath.Visibility = ShowIf(selectedPath.Text.Length > 0);
+        };
+        var log = FrameList("Latest activity details", 310);
         var summary = FrameNote("No completed tasks in this session.");
         var detail = FrameNote("");
         detail.IsTextSelectionEnabled = true;
         log.SelectionChanged += (_, _) => detail.Text = log.SelectedItem as string ?? "";
         var task = FrameNote("");
         var progress = new ProgressBar { Minimum = 0, Maximum = 100 };
+        var indexing = new ProgressBar { Minimum = 0, Maximum = 100, Visibility = Visibility.Collapsed };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(indexing, "Local indexing progress");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(progress, "Active task progress");
         var active = Card(FramePanel(Heading("Active task"), task, progress, CancelFrameJob()));
         active.Visibility = log.Visibility = Visibility.Collapsed;
         frameReport = (message, entries) =>
@@ -49,11 +58,15 @@ public sealed partial class MainWindow
             task.Text = message;
             progress.IsIndeterminate = percent == 0;
             progress.Value = percent ?? 0;
+            indexing.Visibility = ShowIf(percent.HasValue && cancel.Visibility == Visibility.Visible);
+            indexing.IsIndeterminate = progress.IsIndeterminate;
+            indexing.Value = progress.Value;
         };
         var location = FrameNote("");
         location.IsTextSelectionEnabled = true;
         var ocrStatus = FrameNote("");
         var languageHelp = FrameNote("");
+        languageHelp.Visibility = Visibility.Collapsed;
         bool languagesLoaded = false;
         async Task LanguagesAsync()
         {
@@ -63,12 +76,13 @@ public sealed partial class MainWindow
                 var current = lang.SelectedItem as string;
                 lang.ItemsSource = languages.Prepend("Windows default").ToArray();
                 lang.SelectedIndex = Array.IndexOf(languages, current) + 1;
-                languageHelp.Text = "";
+                languageHelp.Visibility = Visibility.Collapsed;
                 ocrStatus.Text = $"Installed picture OCR languages: {string.Join(", ", languages)}";
             }
             catch (PreviewException error) when (!error.Disconnected)
             {
                 languageHelp.Text = ocrStatus.Text = error.Message;
+                languageHelp.Visibility = Visibility.Visible;
             }
             languagesLoaded = true;
         }
@@ -119,6 +133,7 @@ public sealed partial class MainWindow
                 force.IsChecked = recursive.IsChecked = false;
                 Display();
                 GoTo(1);
+                tray.StartBringIntoView();
                 status.Text = awaitingFolders
                     ? "Review folder contents to list local videos. No folder contents are scanned until you approve."
                     : "Choose language and sampling, then confirm Index reviewed. No OCR has started.";
@@ -202,7 +217,7 @@ public sealed partial class MainWindow
             string language = lang.SelectedIndex > 0 ? (string)lang.SelectedItem : "";
             bool repeat = reindex || force.IsChecked == true;
             if (!await ConfirmAsync("Index on-screen text?",
-                $"{(paths.Length == 1 ? paths[0] : $"{paths.Length} reviewed videos")}\n\nSample every {step} ms using {lang.SelectedItem}. Keep the path, OCR text and chapter thumbnails in the local preview index. " +
+                $"{(paths.Length == 1 ? paths[0] : $"{paths.Length} reviewed videos")}\n\nSample every {step} ms using {lang.SelectedItem}. Keep the path, OCR text and chapter thumbnails in the local index. " +
                 (repeat ? "Reindex even unchanged files." : "Skip unchanged files.") + " This is not speech recognition.", "Index")) return;
             var result = await RunFrameJobAsync(new { op = "index", paths, interval = step, language, confirmed = true, force = repeat }, cancel, status);
             if (!result.HasValue) return;
@@ -245,19 +260,24 @@ public sealed partial class MainWindow
             link.Visibility = ShowIf(!awaitingFolders && files.Length == 1);
         }
         pending.RegisterPropertyChangedCallback(ItemsControl.ItemsSourceProperty, (_, _) => UpdateButtons());
-        tray.Children.Add(FrameTools(recursive, force, review, index, remove, link));
-        tray.Children.Add(ActionButton("Clear selection", () =>
+        tray.Children.Add(RustyUi.Toolbar(recursive, force));
+        tray.Children.Add(RustyUi.Toolbar(review, index, remove, link, ActionButton("Clear selection", () =>
         {
             CheckIdle();
             roots = files = skipped = [];
             awaitingFolders = false;
             Display();
             return Task.CompletedTask;
-        }));
+        })));
         AddAccelerator(VirtualKey.O, VirtualKeyModifiers.Control, async () => await GuardAsync(PickAsync));
-        var options = Card(FramePanel(Heading("Picture text and chapters"), FrameTools(lang, interval,
-            ActionButton("Refresh languages", LanguagesAsync),
-            ActionButton("Use selected settings", () =>
+        var options = Card(FramePanel(Heading("Picture text and chapters"),
+            RustyUi.Toolbar(ActionButton("Add videos", PickAsync, true), ActionButton("Add folder", async () =>
+            {
+                CheckIdle();
+                if (await OpenFolderAsync() is string folder) await StageAsync([folder]);
+            }), cancel),
+            status, indexing, RustyUi.Pair(lang, interval, 338, 1.2),
+            RustyUi.Toolbar(ActionButton("Refresh languages", LanguagesAsync), ActionButton("Use selected settings", () =>
             {
                 CheckIdle();
                 var video = selected();
@@ -269,24 +289,20 @@ public sealed partial class MainWindow
                     Notify($"{video.Language} OCR is unavailable. Choose an installed language.", InfoBarSeverity.Warning);
                 }
                 return Task.CompletedTask;
-            })), languageHelp, FrameNote("Brief titles need shorter intervals. Only sampled frames are indexed. Cancelling keeps finished videos and the previous index for the current video."),
-            FrameTools(ActionButton("Add videos", PickAsync, true), ActionButton("Add folder", async () =>
-            {
-                CheckIdle();
-                if (await OpenFolderAsync() is string folder) await StageAsync([folder]);
-            }), ActionButton("Reindex selected", () => IndexAsync(true)), cancel), status, tray));
-        var activity = new ScrollViewer
-        {
-            Content = FramePanel(active, Card(FramePanel(Heading("Latest task"), summary, log, detail)),
-                Card(FramePanel(Heading("Local storage and privacy"),
-                    FrameNote("Media Foundation and Windows OCR read the picture only. Optional Windows desktop dictation reads the first audio stream in memory, not the microphone. There are no uploads or automatic folder scans."),
-                    FrameNote("The unencrypted preview index contains paths, sizes, modification times, recognized text, timestamps, chapter thumbnails and saved drafts. Library → Remove forgets a video and its drafts, not its source or exported copies."),
-                    location, ocrStatus,
-                    FrameNote("Search results, saved drafts and thumbnail previews work offline without the source. Playback, transcription and slide export need the original, unchanged video."))),
-                Card(FramePanel(Heading("Keyboard"),
-                    FrameNote("Ctrl+O  Add videos     ·     Ctrl+F  Find text or cues     ·     Ctrl+B  Toggle sidebar"),
-                    FrameNote("Space  Play or pause silently     ·     Left / Right  Step one second     ·     Ctrl+S  Save slide or draft"))))
-        };
-        return (options, activity, LinkFileAsync, paths => StageAsync(paths, true), InitializeAsync);
+            }), ActionButton("Reindex selected", () => IndexAsync(true))), languageHelp,
+            FrameNote("Brief titles need shorter intervals. Only sampled frames are indexed. Cancelling keeps finished videos and the previous index for the current video."),
+            tray));
+        var storage = Card(FramePanel(Heading("Local storage and privacy"),
+            FrameNote("Media Foundation and Windows OCR read the picture only. Optional Windows desktop dictation reads the first audio stream in memory, not the microphone. There are no uploads or automatic folder scans."),
+            FrameNote("The unencrypted index contains paths, sizes, modification times, recognized text, timestamps, chapter thumbnails and saved drafts. Library → Remove forgets a video and its drafts, not its source or exported copies."),
+            RustyUi.Inset(location), ocrStatus,
+            FrameNote("Search results, saved drafts and thumbnail previews work offline without the source. Playback, transcription and slide export need the original, unchanged video.")));
+        static Grid Shortcut(string key, string action) => RustyUi.Cells((FrameNote(key), 1), (FrameNote(action), 2));
+        var keyboard = Card(FramePanel(Heading("Keyboard"),
+            Shortcut("Ctrl+O", "Add videos"), Shortcut("Ctrl+F", "Find text or cues"), Shortcut("Ctrl+B", "Toggle sidebar"),
+            Shortcut("Space", "Play or pause silently"), Shortcut("Left / Right", "Step one second"), Shortcut("Ctrl+S", "Save slide or draft")));
+        var history = Card(FramePanel(Heading("Latest task"), summary, log, detail));
+        var activity = new ScrollViewer { Content = FrameColumns(FramePanel(active, history, keyboard), storage) };
+        return (options, activity, LinkFileAsync, paths => StageAsync(paths, true), InitializeAsync, PickAsync);
     }
 }
